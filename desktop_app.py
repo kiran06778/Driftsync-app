@@ -1,10 +1,60 @@
 import sys
+# Started from the DriftSync shortcut on Windows (pythonw, no console): there is nowhere to print, so
+# everything goes to logs/DriftSync.log instead (the launcher shows its last lines if DriftSync fails)
+if sys.stdout is None or sys.stderr is None:
+    try:
+        import os as _os
+        _log_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "logs")
+        _os.makedirs(_log_dir, exist_ok=True)
+        _log = open(_os.path.join(_log_dir, "DriftSync.log"), "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stdout = sys.stdout or _log
+        sys.stderr = sys.stderr or _log
+    except Exception:
+        pass
 # Windows consoles default to cp1252 and crash on the emoji in our log lines
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+# Everything the app prints is also kept in memory, so Setup's "Show terminal" can display it live
+import collections as _collections
+_LOG_LINES = _collections.deque(maxlen=600)
+_LOG_COUNT = [0]
+
+
+class _Tee:
+    def __init__(self, real):
+        self._real = real
+        self._buf = ""
+
+    def write(self, text):
+        try:
+            self._buf += str(text)
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                _LOG_LINES.append(line)
+                _LOG_COUNT[0] += 1
+        except Exception:
+            pass
+        try:
+            return self._real.write(text)
+        except Exception:
+            return len(str(text))
+
+    def flush(self):
+        try:
+            self._real.flush()
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+sys.stdout = _Tee(sys.stdout)
+sys.stderr = _Tee(sys.stderr)
 
 import webview
 import platform_bridge
@@ -27,6 +77,10 @@ import urllib.request
 import urllib.error
 from functools import lru_cache
 from datetime import datetime, timedelta
+
+# --- Extras: daily goal + streak, weekly report, allow-list (features.py) ---
+import sys as _sys
+import features
 
 # --- Timetable AI Module Import ---
 try:
@@ -62,15 +116,58 @@ except Exception:
 # `google-genai` SDK is imported lazily, only when a GEMINI_API_KEY is actually set.
 
 # --- Global Paths ---
-BASE_DIR = Path(__file__).parent
+BASE_DIR = Path(__file__).resolve().parent   # resolve(): works however the app was started (shortcut, other folder)
 DB_PATH = BASE_DIR / 'focusguard.db'
+ICON_DIR = BASE_DIR / "launcher" / "icons"
+
+
+def set_app_identity():
+    """Show DriftSync's own name and logo instead of Python's: the Dock icon and menu bar name on macOS,
+    the taskbar button on Windows (each window also gets the icon once shown, see set_window_icon)."""
+    try:
+        if platform_bridge.IS_MAC:
+            from Foundation import NSBundle
+            from AppKit import NSApplication, NSImage
+            bundle = NSBundle.mainBundle()
+            info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+            if info is not None:
+                info["CFBundleName"] = "DriftSync"   # menu bar shows "DriftSync", not "Python"
+            icon = ICON_DIR / "DriftSync-512.png"
+            if icon.exists():
+                image = NSImage.alloc().initWithContentsOfFile_(str(icon))
+                if image is not None:
+                    NSApplication.sharedApplication().setApplicationIconImage_(image)
+        elif platform_bridge.IS_WINDOWS:
+            import ctypes
+            # Its own taskbar group (with the window's icon) instead of being grouped under python.exe
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DriftSync.App")
+    except Exception as e:
+        print(f"[APP ICON] could not set the app name/icon: {e}", flush=True)
+
+
+def _launcher_crash_hook(exc_type, exc, tb):
+    """Started from DriftSync.app there is no Terminal to show a crash, so say it in a dialog."""
+    import traceback
+    traceback.print_exception(exc_type, exc, tb)
+    try:
+        platform_bridge.inform("DriftSync stopped",
+                               f"DriftSync couldn't start: {exc_type.__name__}: {exc}\n\n"
+                               "The details are in Console > Log Reports > DriftSync.log "
+                               "(~/Library/Logs/DriftSync).")
+    except Exception:
+        pass
+
+
+if os.environ.get("DRIFTSYNC_LAUNCHER") == "app":
+    sys.excepthook = _launcher_crash_hook
 
 
 def load_env_file(path):
     """Reads KEY=value lines from a .env file next to this script.
     Keys stay out of the code; a key already exported in the terminal wins."""
     try:
-        lines = Path(path).read_text(encoding='utf-8').splitlines()
+        # utf-8-sig: Windows Notepad may save the file with a hidden BOM mark that would hide the first key
+        lines = Path(path).read_text(encoding='utf-8-sig').splitlines()
     except (FileNotFoundError, OSError):
         return
     for line in lines:
@@ -87,6 +184,8 @@ def load_env_file(path):
 
 
 load_env_file(BASE_DIR / '.env')
+# Windows hides file extensions, so a file saved from Notepad as ".env" is often really ".env.txt"
+load_env_file(BASE_DIR / '.env.txt')
 
 # Keys live in .env (GROQ_API_KEY, optional GEMINI_API_KEY), never in this file.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
@@ -105,7 +204,9 @@ SCAN_INTERVAL_SEC = 1.5     # how often the radar checks the frontmost window
 REARM_COOLDOWN_SEC = 4      # after the friction window closes, wait this long before it can pop again
 DRIFT_DEDUPE_SEC = 60       # staying on the same blocked app re-shows the modal but logs only one drift row
 
-# --- Strictness levels: 1 Corporate (soft reminders), 2 College (intention check), 3 School (strict) ---
+# --- Strictness levels: 1 Gentle (soft reminders), 2 Balanced (intention check), 3 Strict ---
+# Stored names stay Corporate/College/School so old history still matches; the UI shows Level N + Gentle/Balanced/Strict
+# with a "Recommended for work/college/school" hint, so anyone can pick any level.
 LEVEL_MODES = {"1": "Corporate", "2": "College", "3": "School"}
 MAX_GRACE_MIN = {"1": 10.0, "2": 5.0, "3": 1.0}   # longest break one unlock can give, by level
 LEVEL3_UNLOCKS_PER_BLOCK = 1                       # School: one short break per focus block, then none
@@ -130,6 +231,7 @@ DESK_CAMERA_LOST_SEC = 8     # camera stops while you're away: stop the alarm af
 DESK_ALARM_MAX_SEC = 300     # nobody came back for 5 minutes: stop ringing (timer stays paused, screen stays red)
 DESK_DARK_LEVEL = 45         # average camera brightness (0-255) below this: "too dark to see you"
 PREFS_PATH = BASE_DIR / "prefs.json"   # small local settings, e.g. which one-time warnings were seen
+_PREFS_LOCK = threading.Lock()          # the page fires several set_pref calls at once, each in its own thread
 DESK_MISSING_SEC = 2.5      # out of view this long: the red "away" timer starts counting
 DESK_INPUT_PRESENT_SEC = 15   # a key press or mouse move this recent also counts as "at the desk"
 DESK_LOG_NAME = "Away from desk"
@@ -140,10 +242,15 @@ is_friction_active = False
 grace_period_end = None
 friction_window = None
 grace_window = None
+mini_window = None          # small always-on-top clock, opened from the timer page (mini.html)
+mini_visible = False
+timer_snapshot = {}         # the timer page's last state, so the mini window can draw the same clock
+block_started = None        # 'YYYY-MM-DD HH:MM:SS' when this focus block began, for the drift count in the ring
 alarm_window = None         # full-screen see-through red layer while the desk check alarm rings
 main_window = None
 api_instance = None
 app_quitting = False
+system_powering_off = False
 permission_ok = False
 
 last_friction_closed_at = 0.0
@@ -167,8 +274,10 @@ active_session_config = {
     "shortBreak": 5,
     "longBreak": 15,
     "blocklist": ["Instagram", "YouTube", "Reddit", "X (Twitter)"],
+    "allowlist": [],   # apps/sites that are never a drift (features.is_allowed)
     "smartYouTube": True,
     "deskCheck": False,
+    "sessionLock": False,
     "deskAwaySec": DESK_AWAY_DEFAULT_SEC,
     "frictionStyle": "fullscreen",
     "sessionType": "FOCUS"
@@ -188,6 +297,11 @@ def current_level():
     return lvl if lvl in LEVEL_MODES else "2"
 
 
+def session_lock_enabled():
+    """True when the focus block is locked against quitting, pausing, and early stop."""
+    return current_level() == "3" or bool(active_session_config.get("sessionLock"))
+
+
 # --- Level 3 (School) block lock ---
 # Kept in Python, not only on the timer page, so reloading the page, closing the window or force-quitting
 # can't end a Level 3 block early. It's also saved to a file: a block that was running when DriftSync was
@@ -196,8 +310,11 @@ STRICT_PATH = BASE_DIR / "strict_block.json"
 STRICT_END_SLACK_SEC = 5          # the timer page may finish this many seconds after Python's end time
 STRICT_QUIT_LOG_NAME = "Quit DriftSync"
 STRICT_ALARM_END_LOG_NAME = "Ended block from alarm"
-STRICT_CONFIG_KEYS = ("goal", "mode", "strictness", "duration", "shortBreak", "longBreak", "blocklist",
-                      "smartYouTube", "deskCheck", "deskAwaySec", "frictionStyle")
+STRICT_PAGE_GONE_SEC = 150        # no word from the timer page for this long: it isn't open (or is asleep)
+last_progress_at = 0.0            # when the timer page last reported progress or started/resumed the timer
+strict_logged_start_ms = None     # a block the watchdog already logged, so the page doesn't log it twice
+STRICT_CONFIG_KEYS = ("goal", "mode", "strictness", "duration", "shortBreak", "longBreak", "blocklist", "allowlist",
+                      "smartYouTube", "deskCheck", "sessionLock", "deskAwaySec", "frictionStyle")
 strict_block = {"active": False}   # active, planned, started_ms, ends_at (None while desk-paused), remaining, user_id
 
 
@@ -225,7 +342,7 @@ def save_strict_block():
     if not strict_block.get("active"):
         return
     data = {k: v for k, v in strict_block.items() if k != "release"}
-    data.update(unlocks=unlocks_this_block, last_alive=time.time())
+    data.update(unlocks=unlocks_this_block, last_alive=time.time(), pid=os.getpid())
     try:
         STRICT_PATH.write_text(json.dumps(data), encoding="utf-8")
     except Exception as e:
@@ -239,7 +356,12 @@ def start_strict_block(planned_sec):
                         remaining=None, user_id=current_user["id"] if current_user else 0,
                         config={k: active_session_config[k] for k in STRICT_CONFIG_KEYS if k in active_session_config})
     save_strict_block()
-    print(f"🔒 [LEVEL 3] Block locked for {round(planned_sec / 60, 1):g} min: no pause, no early stop, no quitting.", flush=True)
+    try:
+        platform_bridge.install_session_lock_watchdog(STRICT_PATH, BASE_DIR, os.getpid())
+    except Exception as e:
+        print(f"Error installing session lock watchdog: {e}", flush=True)
+    tag = "[LEVEL 3]" if current_level() == "3" else "[SESSION LOCK]"
+    print(f"🔒 {tag} Block locked for {round(planned_sec / 60, 1):g} min: no pause, no early stop, no quitting.", flush=True)
 
 
 def end_strict_block(reason):
@@ -253,6 +375,10 @@ def end_strict_block(reason):
         pass
     except Exception as e:
         print(f"Error removing the Level 3 block file: {e}", flush=True)
+    try:
+        platform_bridge.remove_session_lock_watchdog()
+    except Exception as e:
+        print(f"Error removing session lock watchdog: {e}", flush=True)
 
 
 def strict_pause():
@@ -268,6 +394,40 @@ def strict_resume():
         strict_block["ends_at"] = time.time() + float(strict_block.get("remaining") or 0)
         strict_block["remaining"] = None
         save_strict_block()
+
+
+def strict_watchdog():
+    """Runs with the radar. When a locked block's time is up but no timer page is there to finish it
+    (DriftSync reopened after a force quit and nobody signed in), blocking is switched off here and the block
+    is logged as Completed. With the timer page open, the page finishes the block as usual."""
+    global timer_is_running, strict_logged_start_ms
+    if not strict_block.get("active"):
+        return False
+    block = dict(strict_block)
+    if strict_locked():
+        return False
+    if time.time() - last_progress_at < STRICT_PAGE_GONE_SEC:
+        return False   # the timer page is alive and will finish the block itself
+    timer_is_running = False
+    strict_logged_start_ms = block.get("started_ms")
+    try:
+        started = datetime.fromtimestamp(float(block.get("started_ms")) / 1000)
+    except (TypeError, ValueError, OSError, OverflowError):
+        started = datetime.now() - timedelta(seconds=block.get("planned") or 0)
+    try:
+        conn = db_connect()
+        block_lvl = str((block.get("config") or {}).get("strictness", "3")).strip().lstrip("-")
+        conn.execute("""INSERT INTO periods (user_id, mode, planned_sec, actual_sec, started_at, ended_at, outcome, level)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                     (block.get("user_id") or 0, "focus", block.get("planned") or 0, block.get("planned") or 0,
+                      started.strftime("%Y-%m-%d %H:%M:%S"), datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                      "Completed", LEVEL_MODES.get(block_lvl, LEVEL_MODES["3"])))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"Error logging the finished Level 3 block: {e}", flush=True)
+    print("🔓 [LEVEL 3] Block finished with no timer page open: blocking is off.", flush=True)
+    return True
 
 
 def _log_strict_drift(user_id, name):
@@ -321,6 +481,10 @@ def restore_strict_block():
         timer_is_running = True
         desk.update(hold=False, last_seen=now, warned=False, logged=False)
         save_strict_block()
+        try:
+            platform_bridge.install_session_lock_watchdog(STRICT_PATH, BASE_DIR, os.getpid())
+        except Exception as e:
+            print(f"Error installing session lock watchdog: {e}", flush=True)
         print(f"🔒 [LEVEL 3] DriftSync was closed during a Level 3 block. It carries on: {math.ceil(remaining / 60)} min left.", flush=True)
         return "resumed"
 
@@ -335,10 +499,12 @@ def restore_strict_block():
         started = datetime.fromtimestamp(last_alive) - timedelta(seconds=done)
     try:
         conn = db_connect()
+        block_lvl = str((data.get("config") or {}).get("strictness", "3")).strip().lstrip("-")
         conn.execute("""INSERT INTO periods (user_id, mode, planned_sec, actual_sec, started_at, ended_at, outcome, level)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                      (user_id, "focus", planned, done, started.strftime("%Y-%m-%d %H:%M:%S"),
-                      datetime.fromtimestamp(last_alive).strftime("%Y-%m-%d %H:%M:%S"), outcome, LEVEL_MODES["3"]))
+                      datetime.fromtimestamp(last_alive).strftime("%Y-%m-%d %H:%M:%S"), outcome,
+                      LEVEL_MODES.get(block_lvl, LEVEL_MODES["3"])))
         conn.commit()
         conn.close()
     except Exception as e:
@@ -483,13 +649,14 @@ def _patterns_for(block_item):
 
 _TITLE_SEP = re.compile(r'\s[-–—|/]\s')
 _TITLE_BROWSER = re.compile(r'\s*[-–—]\s*(mozilla firefox|firefox developer edition|zen browser|google chrome|'
-                            r'brave|microsoft edge|opera|vivaldi|arc)\s*$')
+                            r'brave|microsoft edge|opera|vivaldi|arc|chromium)(\s+private browsing)?\s*$')
+_INVISIBLE_RE = re.compile('[\u200b-\u200f\u2060\ufeff]')   # Edge writes "Microsoft\u200bEdge" in its titles
 
 
 def _site_name(title_l):
     """The site-name part of a browser title ('r/python - Reddit' -> 'reddit'), so a page that only
     mentions a blocked word ('Embedding YouTube in React - Stack Overflow') isn't flagged."""
-    title_l = _TITLE_BROWSER.sub('', title_l)
+    title_l = _TITLE_BROWSER.sub('', _INVISIBLE_RE.sub('', title_l))
     return _TITLE_SEP.split(title_l)[-1].strip()
 
 
@@ -537,11 +704,48 @@ def goal_matches(typed, target, strictness="2"):
     return difflib.SequenceMatcher(None, t, g).ratio() >= 0.88
 
 
+def _gemini_json_call(api_key, messages):
+    """Backup JSON LLM call using Gemini REST API when GEMINI_API_KEY is set instead of GROQ_API_KEY."""
+    sys_parts = [m["content"] for m in messages if m.get("role") == "system"]
+    user_parts = [m["content"] for m in messages if m.get("role") != "system"]
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": "\n\n".join(user_parts)}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 300, "responseMimeType": "application/json"},
+    }
+    if sys_parts:
+        payload["systemInstruction"] = {"parts": [{"text": "\n".join(sys_parts)}]}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json",
+        "User-Agent": "DriftSync/1.0",
+    })
+    with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as resp:
+        data = json.loads(resp.read().decode())
+    return data["candidates"][0]["content"]["parts"][0]["text"] or ""
+
+
 def _video_llm():
-    key = os.environ.get("GROQ_API_KEY", "")
-    if not key:
+    groq_key = os.environ.get("GROQ_API_KEY", "")
+    gemini_key = os.environ.get("GEMINI_API_KEY", "") or GEMINI_API_KEY
+    if not groq_key and not gemini_key:
         return None
-    return lambda msgs: groq_chat(key, msgs, json_mode=True, model=VIDEO_MODEL, max_tokens=300, temperature=0)
+
+    def _call(msgs):
+        if groq_key:
+            try:
+                try:
+                    return groq_chat(groq_key, msgs, json_mode=True, model=VIDEO_MODEL, max_tokens=450, temperature=0)
+                except urllib.error.HTTPError as e:
+                    if e.code != 400:
+                        raise
+                    return groq_chat(groq_key, msgs, json_mode=False, model=VIDEO_MODEL, max_tokens=450, temperature=0)
+            except Exception:
+                if not gemini_key:
+                    raise
+        return _gemini_json_call(gemini_key, msgs)
+
+    return _call
 
 
 def _save_insight(drift_id, info):
@@ -555,8 +759,27 @@ def _save_insight(drift_id, info):
         print(f"Error saving video insight: {e}", flush=True)
 
 
+def block_drift_count():
+    """Drifts logged since this focus block began (on-topic videos don't count, same as Insights)."""
+    since = block_started
+    if not since and strict_block.get("active") and strict_block.get("started_ms"):
+        since = datetime.fromtimestamp(strict_block["started_ms"] / 1000).strftime("%Y-%m-%d %H:%M:%S")   # Level 3 relaunch
+    if not since:
+        return 0
+    try:
+        user_id = current_user["id"] if current_user else 0
+        conn = db_connect()
+        row = conn.execute("SELECT COUNT(*) FROM drifts WHERE user_id = ? AND timestamp >= ? AND COALESCE(on_topic, 0) = 0",
+                           (user_id, since)).fetchone()
+        conn.close()
+        return int(row[0] or 0)
+    except Exception:
+        return 0
+
+
 def reset_smart_state():
-    global unlocks_this_block, soft_reminder_until, soft_ignored, continues_this_block
+    global unlocks_this_block, soft_reminder_until, soft_ignored, continues_this_block, block_started
+    block_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     unlocks_this_block = 0      # each focus block gets its own Level 3 break
     soft_reminder_until = 0.0
     soft_ignored = 0
@@ -724,6 +947,7 @@ def trigger_friction_intercept(detected_item, raw_info="", insight=None):
         friction_window.show()
         friction_window.restore()
         friction_window.on_top = True
+        platform_bridge.lock_fullscreen_overlay(friction_window)
 
         platform_bridge.bring_app_to_front(os.getpid())
     except Exception as e:
@@ -772,6 +996,10 @@ def monitor_loop():
 
     while True:
         time.sleep(SCAN_INTERVAL_SEC)
+        try:
+            strict_watchdog()
+        except Exception as e:
+            print(f"[LEVEL 3] watchdog error: {e}", flush=True)
 
         session_type = active_session_config.get("sessionType", "FOCUS").upper()
         if not (timer_is_running and session_type == "FOCUS") or is_friction_active:
@@ -792,11 +1020,15 @@ def monitor_loop():
         if not blocklist:
             continue  # nothing to block, skip the window scan entirely
 
+        if platform_bridge.IS_MAC and not permission_ok:
+            continue  # no Accessibility: can't read window titles, so nothing to block (the timer still runs)
         raw_window_info = get_active_window_info()
         if raw_window_info:
             if raw_window_info != last_scan:   # log changes only, not every 1.5 seconds
                 print(f"[RADAR SCAN] {raw_window_info}", flush=True)
                 last_scan = raw_window_info
+            if features.is_allowed(active_session_config.get("allowlist"), raw_window_info):
+                continue   # an allowed app or site is never a drift, at any level
             for item in blocklist:
                 if smart_match(item, raw_window_info):
                     insight = None
@@ -1084,9 +1316,125 @@ def _json_for_script(data):
 
 
 # --- 4. PyWebView API Bridge ---
-class Api:
+# ---------------- LEADERBOARD ----------------
+# Ranks every account on this computer. Same rules as Insights: a focus block counts unless it was too short
+# ("Invalid"), and a drift counts when it was off-topic and not an allowed study video.
+LEADERBOARD_PERIODS = {"week": 7, "month": 30, "all": None}
+LEADERBOARD_METRICS = ("score", "minutes", "streak", "accuracy")
+
+
+def _streaks(day_keys, today):
+    """(current, best) runs of consecutive days with a focus block. Current still counts if the
+    last block was yesterday, so the streak doesn't look broken before today's first session."""
+    days = sorted({datetime.strptime(d, '%Y-%m-%d').date() for d in day_keys if d})
+    best = run = 0
+    prev = None
+    for d in days:
+        run = run + 1 if prev and (d - prev).days == 1 else 1
+        best = max(best, run)
+        prev = d
+    current = 0
+    if days and (today - days[-1]).days <= 1:
+        current = 1
+        for a, b in zip(reversed(days[:-1]), reversed(days[1:])):
+            if (b - a).days != 1:
+                break
+            current += 1
+    return current, best
+
+
+def leaderboard_data(period="week", metric="score", me_id=0, now=None):
+    now = now or datetime.now()
+    if period not in LEADERBOARD_PERIODS:
+        period = "week"
+    if metric not in LEADERBOARD_METRICS:
+        metric = "score"
+    span = LEADERBOARD_PERIODS[period]
+    since = "0000-01-01 00:00:00" if span is None else \
+        (now - timedelta(days=span - 1)).replace(hour=0, minute=0, second=0, microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
+
+    conn = db_connect()
+    try:
+        users = conn.execute("SELECT id, username FROM users ORDER BY id").fetchall()
+        # one row per valid focus block in the period, with its drift count (one JOIN, as in Insights)
+        blocks = conn.execute('''
+            SELECT p.user_id, p.actual_sec, p.outcome, substr(p.started_at, 1, 10),
+                   COUNT(CASE WHEN COALESCE(d.on_topic, 0) = 0 THEN d.id END)
+            FROM periods p
+            LEFT JOIN drifts d
+                   ON d.user_id = p.user_id AND d.timestamp BETWEEN p.started_at AND p.ended_at
+                  AND COALESCE(d.allowed, 0) = 0
+                  AND p.started_at = (SELECT MAX(p2.started_at) FROM periods p2
+                                      WHERE p2.user_id = d.user_id AND d.timestamp BETWEEN p2.started_at AND p2.ended_at)
+            WHERE lower(p.mode) = 'focus' AND COALESCE(p.outcome, '') != 'Invalid' AND p.started_at >= ?
+            GROUP BY p.id
+        ''', (since,)).fetchall()
+        # streaks and personal bests are always all-time
+        focus_days = conn.execute('''SELECT user_id, substr(started_at, 1, 10), SUM(actual_sec), MAX(actual_sec)
+                                     FROM periods WHERE lower(mode) = 'focus' AND COALESCE(outcome, '') != 'Invalid'
+                                     GROUP BY user_id, substr(started_at, 1, 10)''').fetchall()
+    finally:
+        conn.close()
+
+    stats = {uid: {"id": uid, "name": name, "focusSec": 0, "blocks": 0, "completed": 0, "drifts": 0,
+                   "accSum": 0, "days": set()} for uid, name in users}
+    for uid, actual, outcome, day, drifts in blocks:
+        s = stats.get(uid)
+        if s is None:
+            continue
+        s["focusSec"] += actual or 0
+        s["blocks"] += 1
+        s["completed"] += 1 if outcome == "Completed" else 0
+        s["drifts"] += drifts or 0
+        s["accSum"] += max(0, 100 - (drifts or 0) * 5)
+        s["days"].add(day)
+
+    per_user_days, best_day, longest = {}, {}, {}
+    for uid, day, day_sec, max_block in focus_days:
+        per_user_days.setdefault(uid, []).append(day)
+        best_day[uid] = max(best_day.get(uid, 0), day_sec or 0)
+        longest[uid] = max(longest.get(uid, 0), max_block or 0)
+
+    rows = []
+    for s in stats.values():
+        current, best = _streaks(per_user_days.get(s["id"], []), now.date())
+        minutes = s["focusSec"] // 60
+        accuracy = round(s["accSum"] / s["blocks"]) if s["blocks"] else None
+        rows.append({
+            "id": s["id"], "name": s["name"], "isMe": s["id"] == me_id,
+            "minutes": minutes, "blocks": s["blocks"], "completed": s["completed"], "drifts": s["drifts"],
+            "activeDays": len(s["days"]), "accuracy": accuracy,
+            # score: focus time that was actually on task (minutes x accuracy)
+            "score": round(minutes * accuracy / 100) if accuracy is not None else 0,
+            "streak": current, "bestStreak": best,
+            "bestDayMin": best_day.get(s["id"], 0) // 60, "longestBlockMin": longest.get(s["id"], 0) // 60,
+        })
+
+    def value(r):
+        v = r[metric]
+        return -1 if v is None else v
+    # ties: more minutes, then fewer drifts, then name
+    rows.sort(key=lambda r: (-value(r), -r["minutes"], r["drifts"], r["name"].lower()))
+    for i, r in enumerate(rows):   # equal values share a rank (1, 1, 3)
+        r["rank"] = rows[i - 1]["rank"] if i and value(rows[i - 1]) == value(r) else i + 1
+
+    me = next((r for r in rows if r["isMe"]), None)
+    gap = None
+    if me:
+        ahead = [r for r in rows if value(r) > value(me)]
+        if ahead:
+            nxt = min(ahead, key=value)
+            gap = {"name": nxt["name"], "amount": value(nxt) - max(0, value(me)) + 1}
+    return {"period": period, "metric": metric, "since": None if span is None else since[:10],
+            "rows": rows, "me": me, "gap": gap, "totalUsers": len(rows)}
+
+
+features.attach(_sys.modules[__name__])
+
+
+class Api(features.FeaturesApi):
     def set_timer_state(self, *args):
-        global timer_is_running, is_friction_active, grace_period_end
+        global timer_is_running, is_friction_active, grace_period_end, timer_snapshot
         if len(args) == 0:
             return False
 
@@ -1094,6 +1442,9 @@ class Api:
         session_type = str(args[1]).upper() if len(args) > 1 and args[1] else "FOCUS"
         is_resume = len(args) > 2 and bool(args[2])   # the page sends true when resuming after a pause
 
+        global last_progress_at
+        if is_running:
+            last_progress_at = time.time()   # the timer page is here
         if strict_locked():
             if not self._strict_gate(is_running, session_type, is_resume):
                 return False
@@ -1101,8 +1452,8 @@ class Api:
 
         if is_running and session_type == "FOCUS":
             if not check_macos_permissions():
-                print("⚠️ [PERMISSION REQUIRED] macOS Accessibility popup triggered.", flush=True)
-                return False
+                # Accessibility refused: the timer and everything else still work, only app blocking is off
+                print("⚠️ [PERMISSION] Accessibility not allowed: timer runs, app blocking is off.", flush=True)
 
         if is_running and session_type == "FOCUS":
             desk.update(hold=False, last_seen=time.time(), warned=False, logged=False)   # fresh grace on start/resume
@@ -1111,7 +1462,7 @@ class Api:
 
         if is_running and session_type == "FOCUS" and not timer_is_running and not is_resume:
             reset_smart_state()   # a fresh browsing allowance for every focus block (kept across pauses)
-            if current_level() == "3":
+            if session_lock_enabled():
                 try:
                     planned = float(active_session_config.get("duration") or 30) * 60
                 except (TypeError, ValueError):
@@ -1121,6 +1472,8 @@ class Api:
         active_session_config["sessionType"] = session_type
 
         is_pause = not is_running and len(args) > 2 and bool(args[2])   # the page sends true when pausing
+        if not is_running and not is_pause and timer_snapshot.get("running"):
+            timer_snapshot = {}   # a real stop (page closed or left mid-block): the mini timer must not keep counting down
         if not is_running or session_type != "FOCUS":
             is_friction_active = False
             if not is_pause:
@@ -1137,12 +1490,12 @@ class Api:
         return True
 
     def _strict_gate(self, is_running, session_type, pause_flag):
-        """While a Level 3 block is locked: only resuming focus, a desk-check pause and the alarm screen's
-        "End this focus block" get through. Stops, pauses and breaks are refused (blocking stays on)."""
+        """While a block is locked: resuming focus, a desk-check pause, a Level 1/2 pause (under Session Lock),
+        and the alarm screen's "End this focus block" get through. Early stops and breaks are refused."""
         if is_running and session_type == "FOCUS":
             strict_resume()
             return True
-        if not is_running and pause_flag and desk["hold"]:
+        if not is_running and pause_flag and (desk["hold"] or current_level() != "3"):
             strict_pause()
             return True
         if not is_running and strict_block.get("release"):
@@ -1163,7 +1516,9 @@ class Api:
     def note_progress(self, mode, planned_sec, actual_sec, started_at_ms):
         """The page reports progress every few seconds, so closing the window mid-session can still be logged."""
         global live_session
+        global last_progress_at
         live_session = {"mode": mode, "planned": planned_sec, "actual": actual_sec, "started": started_at_ms}
+        last_progress_at = time.time()
         save_strict_block()   # Level 3: remembers when the app was last alive, in case it's force-quit
         return True
 
@@ -1238,31 +1593,71 @@ class Api:
         # friction.html shows the green confirmation, then calls close_friction_window()
         return {"success": True, "message": "Verified!", "approved_grace": val}
 
-    def mark_video_as_study(self):
-        """'This is for my studies' on the popup: the student overrules the AI for this video."""
+    def mark_video_as_study(self, delay_close=False):
+        """'This is for my studies' on the popup: asks the AI to re-verify whether the video title
+        is related to the student's current goal or to studies in general before allowing it."""
         global is_friction_active, last_friction_closed_at
+        if current_level() == "3":
+            return {"success": False, "message": "Level 3 doesn't allow overriding the AI. Go back to focus."}
         info = last_video_insight or {}
         title = info.get("title")
         if not title or info.get("kind") not in (None, "video"):
             return {"success": False, "message": "Only a specific video can be marked as study."}
+
+        goal = active_session_config.get("goal", "")
+        if video_insight is not None:
+            verdict = video_insight.verify_study_claim(title, goal, _video_llm())
+        else:
+            verdict = {"approved": True, "related_to_goal": False, "is_study": True,
+                       "relation": "study", "reason": "Marked as study.", "source": "rules"}
+
+        if not verdict["approved"]:
+            prefix = "AI check: " if verdict["source"] == "ai" else "Study check: "
+            print(f'❌ [SMART YOUTUBE] Study claim rejected for "{title}" [{verdict["source"]}]: {verdict["reason"]}', flush=True)
+            return {
+                "success": False,
+                "approved": False,
+                "relation": verdict["relation"],
+                "reason": verdict["reason"],
+                "source": verdict["source"],
+                "message": f"{prefix}{verdict['reason']}",
+            }
+
         smart_state["overrides"].add(title)
+        if isinstance(last_video_insight, dict):
+            last_video_insight["on_topic"] = True
+            last_video_insight["category"] = "Study"
+        badge = ("verified for goal by AI" if verdict["relation"] == "goal" else "verified as study by AI") \
+            if verdict["source"] == "ai" else "verified as study"
         try:
             conn = db_connect()
-            conn.execute("UPDATE drifts SET on_topic = 1, allowed = 1, use_case = COALESCE(use_case, '') || ' (marked as study by you)' WHERE id = ?",
-                         (info.get("drift_id"),))
+            conn.execute(
+                "UPDATE drifts SET on_topic = 1, allowed = 1, category = 'Study', "
+                "use_case = COALESCE(use_case, '') || ? WHERE id = ?",
+                (f" ({badge})", info.get("drift_id")),
+            )
             conn.commit()
             conn.close()
         except Exception as e:
             print(f"Error saving override: {e}", flush=True)
-        print(f'🙋 [SMART YOUTUBE] You marked "{title}" as study. The AI said: {info.get("category")} · {info.get("use_case")}', flush=True)
+        print(f'✅ [SMART YOUTUBE] Verified "{title}" ({verdict["relation"]}, {verdict["source"]}): {verdict["reason"]}', flush=True)
         is_friction_active = False
         last_friction_closed_at = time.time()
-        try:
-            friction_window.on_top = False
-            friction_window.hide()
-        except Exception:
-            pass
-        return {"success": True}
+        if not delay_close:
+            try:
+                friction_window.on_top = False
+                friction_window.hide()
+            except Exception:
+                pass
+        prefix = "AI verified: " if verdict["source"] == "ai" else "Verified: "
+        return {
+            "success": True,
+            "approved": True,
+            "relation": verdict["relation"],
+            "reason": verdict["reason"],
+            "source": verdict["source"],
+            "message": f"{prefix}{verdict['reason']}",
+        }
 
     def get_last_video_insight(self):
         """The friction popup polls this to show what YouTube video was recognised."""
@@ -1298,7 +1693,17 @@ class Api:
         if ok and presence_watcher:
             presence_watcher.error = None
         print(f"[DESK CHECK] Camera access {'allowed' if ok else 'not allowed'}.", flush=True)
-        return {"ok": ok, "error": None if ok else "Camera not allowed, so the desk check stays off."}
+        if ok:
+            return {"ok": True, "error": None}
+        # Windows has no system prompt for desktop apps: tell the page exactly what's wrong so it can explain
+        problem = platform_bridge.camera_problem() if platform_bridge.IS_WINDOWS else {"reason": "denied", "apps": []}
+        return {"ok": False, "reason": problem["reason"], "apps": problem.get("apps", []),
+                "os": "windows" if platform_bridge.IS_WINDOWS else ("mac" if platform_bridge.IS_MAC else "other"),
+                "error": "Camera not allowed, so the desk check stays off."}
+
+    def open_camera_settings(self):
+        """The in-app camera message's button: opens the one switch the user has to turn on."""
+        return platform_bridge.open_camera_settings()
 
     def desk_end_block(self):
         """The red screen's "End this focus block" button: a way out when the camera can't see you
@@ -1321,22 +1726,62 @@ class Api:
         """Open apps that may hold the camera, so the desk check can't see you."""
         return platform_bridge.camera_apps_running()
 
+    def get_platform_info(self):
+        """What this computer can do, so pages show the right words (Windows vs Mac) and ask for what's missing."""
+        return {
+            "os": "windows" if platform_bridge.IS_WINDOWS else ("mac" if platform_bridge.IS_MAC else "other"),
+            "canRaiseVolume": platform_bridge.can_raise_volume(),
+            "notifications": platform_bridge.notification_status(),
+            "cameraPrivacy": platform_bridge.win_camera_privacy(),
+            "blockingAvailable": bool(permission_ok or not platform_bridge.IS_MAC),
+            "openCv": bool(presence_check is not None and presence_check.available()),
+        }
+
+    def get_notification_status(self):
+        return platform_bridge.notification_status()
+
+    def enable_notifications(self):
+        """The in-app "Turn on notifications" button (Windows): switches them on without opening Settings."""
+        st = platform_bridge.enable_notifications()
+        print(f"[NOTIFY] Notifications {'on' if st.get('enabled') is not False else 'still off'} after the in-app switch.", flush=True)
+        return st
+
+    def get_log(self, since=0):
+        """Setup's "Show terminal": the app's printed output. Returns lines newer than `since` (a running count)."""
+        total = _LOG_COUNT[0]
+        keep = list(_LOG_LINES)
+        first = total - len(keep)          # count of the oldest line still kept
+        start = max(int(since or 0), first)
+        return {"total": total, "lines": keep[start - first:]}
+
     def get_pref(self, key):
-        try:
-            return json.loads(PREFS_PATH.read_text(encoding="utf-8")).get(str(key))
-        except Exception:
-            return None
+        with _PREFS_LOCK:
+            try:
+                return json.loads(PREFS_PATH.read_text(encoding="utf-8")).get(str(key))
+            except Exception:
+                return None
 
     def set_pref(self, key, value):
-        try:
-            prefs = json.loads(PREFS_PATH.read_text(encoding="utf-8")) if PREFS_PATH.exists() else {}
-        except Exception:
-            prefs = {}
-        prefs[str(key)] = value
-        try:
-            PREFS_PATH.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
-        except Exception as e:
-            print(f"Error saving prefs: {e}", flush=True)
+        # Read-modify-write under a lock, then replace the file in one step: two calls at the same moment
+        # (ui.js sets themeVersion and theme together) used to lose a value or leave a broken prefs.json.
+        with _PREFS_LOCK:
+            try:
+                prefs = json.loads(PREFS_PATH.read_text(encoding="utf-8")) if PREFS_PATH.exists() else {}
+                if not isinstance(prefs, dict):
+                    prefs = {}
+            except Exception:
+                prefs = {}
+            prefs[str(key)] = value
+            tmp = PREFS_PATH.with_name(PREFS_PATH.name + ".tmp")
+            try:
+                tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+                os.replace(tmp, PREFS_PATH)
+            except Exception as e:
+                print(f"Error saving prefs: {e}", flush=True)
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
         return True
 
     def clear_progress(self):
@@ -1367,6 +1812,68 @@ class Api:
         if not grace_period_end:
             return 0
         return math.ceil(max(0, (grace_period_end - datetime.now()).total_seconds()))
+
+    # ---- mini floating timer (always on top, Mac and Windows) ----
+    def push_timer_state(self, state):
+        """The timer page reports every start, pause and stop, so the mini window can draw the same clock."""
+        global timer_snapshot
+        try:
+            timer_snapshot = {"running": bool(state.get("running")),
+                              "type": str(state.get("type") or "FOCUS").upper(),
+                              "remaining": max(0, int(state.get("remaining") or 0)),
+                              "planned": max(0, int(state.get("planned") or 0)),
+                              "endAt": max(0, int(state.get("endAt") or 0))}
+        except Exception:
+            pass
+        return True
+
+    def get_drift_count(self):
+        return block_drift_count()
+
+    def get_mini_state(self):
+        snap = dict(timer_snapshot) if timer_snapshot else {"running": False, "type": "FOCUS", "remaining": 0, "planned": 0, "endAt": 0}
+        snap["drifts"] = block_drift_count() if snap["type"] == "FOCUS" else 0
+        return snap
+
+    def toggle_mini_timer(self):
+        return self.close_mini_timer() if mini_visible else self.open_mini_timer()
+
+    def open_mini_timer(self):
+        global mini_visible
+        try:
+            if mini_window:
+                mini_window.show()
+                mini_window.on_top = True
+                mini_visible = True
+        except Exception as e:
+            print(f"Mini timer error: {e}", flush=True)
+        return mini_visible
+
+    def close_mini_timer(self):
+        global mini_visible
+        try:
+            if mini_window:
+                mini_window.hide()
+        except Exception:
+            pass
+        mini_visible = False
+        return mini_visible
+
+    def mini_timer_open(self):
+        return mini_visible
+
+    def show_main_window(self):
+        """The mini window's 'Open DriftSync' button."""
+        try:
+            if main_window:
+                main_window.show()
+                try:
+                    platform_bridge.bring_app_to_front()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return True
 
     def close_grace_window(self):
         try:
@@ -1406,6 +1913,7 @@ class Api:
         else:
             return {"success": False, "message": "Only the banner and chime can be tested."}
         return {"success": bool(ok), "style": style, "isMac": platform_bridge.IS_MAC,
+                "isWindows": platform_bridge.IS_WINDOWS, "notifications": platform_bridge.notification_status(),
                 "canOpenSettings": style == "banner" and (platform_bridge.IS_MAC or platform_bridge.IS_WINDOWS)}
 
     def open_notification_settings(self):
@@ -1423,15 +1931,17 @@ class Api:
             return {"success": False, "message": "Passwords do not match."}
 
         pw_hash, salt = hash_password(password)
+        conn = db_connect()
         try:
-            conn = db_connect()
             c = conn.cursor()
             c.execute('INSERT INTO users (username, email, password_hash, salt) VALUES (?, ?, ?, ?)', (username, email, pw_hash, salt))
             conn.commit()
-            conn.close()
             return {"success": True, "message": "Account created! Please sign in."}
         except sqlite3.IntegrityError:
+            conn.rollback()   # without this a duplicate sign-up left the database locked for the next write
             return {"success": False, "message": "Username or Email already registered."}
+        finally:
+            conn.close()
 
     def login_user(self, identifier, password, remember=False):
         global current_user
@@ -1521,6 +2031,8 @@ class Api:
             config["smartYouTube"] = bool(config["smartYouTube"])
         if "deskCheck" in config:
             config["deskCheck"] = bool(config["deskCheck"])
+        if "sessionLock" in config:
+            config["sessionLock"] = bool(config["sessionLock"])
         if "deskAwaySec" in config:
             try:
                 sec = int(float(config["deskAwaySec"]))
@@ -1541,9 +2053,11 @@ class Api:
             config["frictionStyle"] = "fullscreen"
         if "blocklist" in config:
             config["blocklist"] = split_blocklist(config["blocklist"])
+        if "allowlist" in config:
+            config["allowlist"] = split_blocklist(config["allowlist"])
         # minutes; demo mode allows fractions (0.5 = 30 seconds)
         min_minutes = 0.5 if DEMO_MODE else 1
-        for key, top in (("duration", 180), ("shortBreak", 60), ("longBreak", 90)):
+        for key, top in (("duration", 480), ("shortBreak", 60), ("longBreak", 90)):
             if key in config:
                 try:
                     val = max(min_minutes, min(float(config[key]), top))
@@ -1565,6 +2079,12 @@ class Api:
             return "Invalid input"
 
         mode_upper = str(mode).upper()
+        if mode_upper == "FOCUS" and strict_logged_start_ms and started_at_ms:
+            try:
+                if abs(float(started_at_ms) - float(strict_logged_start_ms)) < 5000:
+                    return {"success": True, "outcome": "Completed"}   # the watchdog logged this block already
+            except (TypeError, ValueError):
+                pass
         outcome = "Completed"
         if mode_upper == "FOCUS":
             if actual_sec < min(MIN_VALID_FOCUS_SEC, planned_sec):   # a fully run 1-minute block is still valid
@@ -1574,7 +2094,19 @@ class Api:
         elif actual_sec < planned_sec:
             outcome = "Cut Short"
 
-        global live_session
+        global live_session, _last_logged_start_ms
+        if started_at_ms and _last_logged_start_ms is not None:
+            try:
+                if abs(float(started_at_ms) - float(_last_logged_start_ms)) < 1000:
+                    live_session = None
+                    return {"success": True, "outcome": outcome}   # beforeunload and quit cleanup met on the same block
+            except (TypeError, ValueError):
+                pass
+        if started_at_ms:
+            try:
+                _last_logged_start_ms = float(started_at_ms)
+            except (TypeError, ValueError):
+                pass
         live_session = None
         end_time = datetime.now()
         # The page sends the real start time, so pauses no longer shift the session window
@@ -1804,6 +2336,15 @@ class Api:
         return {"sessions": sessions, "days": days, "breakdown": drift_breakdown,
                 "totalDrifts": total_drifts_week, "onTopic": on_topic_week, "allowed": allowed_week}
 
+    def get_leaderboard(self, period="week", metric="score"):
+        """Leaderboard page (leaderboard.html): every account on this computer, ranked."""
+        try:
+            return leaderboard_data(period, metric, current_user["id"] if current_user else 0)
+        except Exception as e:
+            print(f"[LEADERBOARD] error: {e}", flush=True)
+            return {"period": period, "metric": metric, "rows": [], "me": None, "gap": None, "totalUsers": 0,
+                    "error": True}
+
     def open_dashboard(self):
         """Opens the same Insights as a standalone page in the system browser."""
         data = self._insights_data()
@@ -1828,7 +2369,7 @@ class Api:
         html_content = html_content.replace('/* INJECT_ALLOWED */', str(allowed_week))
         # Insights opens in the browser, so the saved theme (Nocturne / Graphite) is written into the page
         theme = self.get_pref("theme")
-        html_content = html_content.replace('/* INJECT_THEME */', theme if theme in ("bloom", "matte", "nocturne", "graphite") else "bloom")
+        html_content = html_content.replace('/* INJECT_THEME */', theme if theme in ("studio", "studio-night", "bloom", "matte", "nocturne", "graphite") else "studio-night")
 
         with open(live_path, 'w', encoding='utf-8') as f:
             f.write(html_content)
@@ -1861,54 +2402,110 @@ def _friction_closed_by_user():
     return api_instance.close_friction_window()
 
 
+_quit_lock = threading.Lock()
+_main_loop_started = False
+_last_logged_start_ms = None
+
+
+def _force_clean_exit(code=0):
+    """Exit the OS process once cleanup is complete so Python's _thread_shutdown() never hangs on
+    pywebview's non-daemon js_bridge_call threads blocked on a closed WKWebView semaphore."""
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(code)
+
+
+def _on_system_power_off():
+    """macOS shutdown/restart/logout: let the OS quit cleanly and don't relaunch."""
+    global system_powering_off
+    system_powering_off = True
+    try:
+        save_strict_block()
+    except Exception:
+        pass
+    try:
+        platform_bridge.remove_session_lock_watchdog()
+    except Exception:
+        pass
+
+
 def _confirm_quit():
     """Closing the main window during a focus block: ask first (it ends the block as Stopped Early)."""
-    if app_quitting:
+    global app_quitting
+    if app_quitting or system_powering_off:
         return True
     if strict_locked():
         mins = max(1, math.ceil(strict_remaining() / 60))
-        print(f"🔒 [LEVEL 3] Quit refused: {mins} min of the block left.", flush=True)
-        platform_bridge.inform("DriftSync stays open (Level 3)",
-                               f"This is a Level 3 focus block: DriftSync stays open until the timer ends "
-                               f"(about {mins} min left). Force-quitting doesn't end it: the block carries on "
-                               f"when DriftSync opens again, and quitting is logged as a drift.")
+        if current_level() == "3":
+            print(f"🔒 [LEVEL 3] Quit refused: {mins} min of the block left.", flush=True)
+            platform_bridge.inform("DriftSync stays open (Level 3)",
+                                   f"This is a Level 3 focus block: DriftSync stays open until the timer ends "
+                                   f"(about {mins} min left). Force-quitting doesn't end it: the block carries on "
+                                   f"when DriftSync opens again, and quitting is logged as a drift.")
+        else:
+            print(f"🔒 [SESSION LOCK] Quit refused: {mins} min of the block left.", flush=True)
+            platform_bridge.inform("DriftSync stays open (Session Lock)",
+                                   f"Session Lock is on: DriftSync stays open until the timer ends "
+                                   f"(about {mins} min left). Force-quitting doesn't end it: DriftSync reopens "
+                                   f"and the block carries on, and quitting is logged as a drift.")
         return False
     # breaks don't count: quitting during a break needs no warning
     focus_running = timer_is_running and active_session_config.get("sessionType", "FOCUS").upper() == "FOCUS"
     focus_paused = bool(live_session) and str(live_session.get("mode", "")).upper() == "FOCUS"
     in_block = focus_running or focus_paused or desk["hold"]
     if not in_block:
+        app_quitting = True   # let Dock/Menu Quit close hidden helper windows instead of cancelling termination
+        _cleanup_on_exit()
         return True
     ok = platform_bridge.confirm("Quit DriftSync?",
                                  "A focus block is in progress. Quitting now ends it and logs it as Stopped Early.",
                                  ok="Quit", cancel="Keep focusing")
+    if ok:
+        app_quitting = True
+        _cleanup_on_exit()
     return bool(ok)
 
 
-def _on_main_closed():
+def _cleanup_on_exit():
+    """Save active state and release hardware (camera/alarm). Safe to call more than once."""
     global app_quitting, timer_is_running
-    app_quitting = True
-    timer_is_running = False
-    if strict_block.get("active"):
-        save_strict_block()   # the window closed anyway: the block carries on at the next launch
-    elif live_session and (live_session["actual"] or 0) >= 60:
-        try:
-            api_instance.log_session(live_session["mode"], live_session["planned"],
-                                     live_session["actual"], live_session["started"])
-        except Exception as e:
-            print(f"Error logging session on close: {e}", flush=True)
-    if presence_watcher:
-        presence_watcher.stop()   # release the camera
-    platform_bridge.stop_alarm()
-    for win in (friction_window, grace_window, alarm_window):
+    with _quit_lock:
+        app_quitting = True
+        timer_is_running = False
+        if strict_block.get("active"):
+            save_strict_block()   # the window closed anyway: the block carries on at the next launch
+        elif live_session and (live_session["actual"] or 0) >= 60 and api_instance:
+            session = dict(live_session)
+            try:
+                api_instance.log_session(session["mode"], session["planned"],
+                                         session["actual"], session["started"])
+            except Exception as e:
+                print(f"Error logging session on close: {e}", flush=True)
+        if presence_watcher:
+            presence_watcher.stop()   # release the camera
+        platform_bridge.stop_alarm()
+
+
+def _on_main_closed():
+    _cleanup_on_exit()
+    for win in (friction_window, grace_window, mini_window, alarm_window):
         try:
             if win:
-                win.destroy()
+                shown = getattr(getattr(win, "events", None), "shown", None)
+                if shown is None or not hasattr(shown, "is_set") or shown.is_set():
+                    win.destroy()
         except Exception:
             pass
+    platform_bridge.finish_mac_quit(main_window)
+    if _main_loop_started:
+        threading.Thread(target=lambda: (time.sleep(1.5), _force_clean_exit(0)), daemon=True).start()
 
 
 if __name__ == '__main__':
+    set_app_identity()
     init_db()
     restore_strict_block()   # a Level 3 block that was running when DriftSync was force-quit
     api_instance = Api()
@@ -1919,11 +2516,31 @@ if __name__ == '__main__':
     monitor_thread.start()
     threading.Thread(target=desk_loop, daemon=True).start()
 
+    if platform_bridge.IS_WINDOWS and not platform_bridge.webview2_installed():
+        # Without WebView2, pywebview falls back to old Internet Explorer and every page breaks
+        platform_bridge.inform("DriftSync needs Microsoft Edge WebView2",
+                               "DriftSync draws its window with Microsoft Edge WebView2, which is missing on this PC.\n\n"
+                               "Click OK to open the download page, install the \"Evergreen Bootstrapper\", "
+                               "then start DriftSync again.", button="OK")
+        webbrowser.open("https://developer.microsoft.com/microsoft-edge/webview2/")
+        sys.exit(1)
+
+    screen = None
+    try:
+        screen = webview.screens[0] if getattr(webview, "screens", None) else None
+    except Exception:
+        pass
+    # 1100 x 800 doesn't fit a 1366 x 768 laptop, or a 1080p one at 150% scaling (1280 x 720): fit the screen
+    win_w, win_h = 1100, 800
+    if screen:
+        win_w = max(900, min(win_w, int(screen.width) - 40))
+        win_h = max(600, min(win_h, int(screen.height) - 80))   # room for the taskbar / menu bar
+
     main_window = webview.create_window(
         'DriftSync',
         (BASE_DIR / "login.html").as_uri(),
-        width=1100,
-        height=800,
+        width=win_w,
+        height=win_h,
         background_color='#000000',
         js_api=api_instance
     )
@@ -1932,10 +2549,16 @@ if __name__ == '__main__':
     friction_window = webview.create_window(
         'DriftSync - Intent Verification',
         (BASE_DIR / "friction.html").as_uri(),
-        width=550,
-        height=650,
+        x=0,
+        y=0,
+        width=int(screen.width) if screen else 1440,
+        height=int(screen.height) if screen else 900,
+        frameless=True,
+        easy_drag=False,
         resizable=False,
         hidden=True,
+        on_top=True,
+        background_color='#14171C',
         js_api=api_instance
     )
 
@@ -1953,17 +2576,36 @@ if __name__ == '__main__':
         js_api=api_instance
     )
 
+    # Small always-on-top clock the student can keep beside their work (pre-created, hidden; opened from the timer page)
+    try:
+        mini_window = webview.create_window(
+            'DriftSync Timer',
+            (BASE_DIR / "mini.html").as_uri(),
+            width=230,
+            height=290,
+            x=max(0, (int(screen.width) - 250)) if screen else 20,
+            y=60,
+            resizable=False,
+            hidden=True,
+            on_top=True,
+            js_api=api_instance
+        )
+    except Exception as e:
+        mini_window = None
+        print(f"[MINI TIMER] Not available: {e}", flush=True)
+
     # Full-screen see-through red layer for the desk check alarm (pre-created, hidden)
     try:
-        screen = webview.screens[0] if getattr(webview, "screens", None) else None
+        # Windows: see-through windows aren't reliable in WebView2 (they can turn black), so it's a solid red screen there
+        see_through = not platform_bridge.IS_WINDOWS
         alarm_window = webview.create_window(
             'DriftSync - Come back',
-            (BASE_DIR / "alarm.html").as_uri(),
+            (BASE_DIR / "alarm.html").as_uri() + ("" if see_through else "?solid=1"),
             x=0, y=0,
             width=int(screen.width) if screen else 1440,
             height=int(screen.height) if screen else 900,
             frameless=True,
-            transparent=True,
+            transparent=see_through,
             resizable=False,
             hidden=True,
             on_top=True,
@@ -1973,9 +2615,21 @@ if __name__ == '__main__':
         alarm_window = None
         print(f"[DESK CHECK] Full-screen alarm layer not available: {e}", flush=True)
 
+    if platform_bridge.IS_WINDOWS:
+        # pywebview gives every window python.exe's icon: swap in the DriftSync logo once each window exists
+        for _w in (main_window, friction_window, grace_window, mini_window, alarm_window):
+            if _w:
+                try:
+                    _w.events.shown += (lambda w=_w: platform_bridge.set_window_icon(w, ICON_DIR / "DriftSync.ico"))
+                except Exception:
+                    pass
+
     try:
+        friction_window.events.shown += lambda: platform_bridge.lock_fullscreen_overlay(friction_window)
         friction_window.events.closing += _keep_alive_on_close(lambda: friction_window, _friction_closed_by_user)
         grace_window.events.closing += _keep_alive_on_close(lambda: grace_window)
+        if mini_window:
+            mini_window.events.closing += _keep_alive_on_close(lambda: mini_window, api_instance.close_mini_timer)
         if alarm_window:
             alarm_window.events.closing += _keep_alive_on_close(lambda: alarm_window)
         main_window.events.closing += _confirm_quit
@@ -1983,4 +2637,11 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"[WINDOW EVENTS] not available in this pywebview version: {e}", flush=True)
 
+    import atexit
+    atexit.register(_cleanup_on_exit)
+    platform_bridge.register_power_off_handler(_on_system_power_off)
+
+    _main_loop_started = True
     webview.start()
+    _on_main_closed()
+    _force_clean_exit(0)

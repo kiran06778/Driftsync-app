@@ -31,12 +31,14 @@
             <span class="nav-label">Insights</span>
         </a>
         <div class="nav-group">Community</div>
-        <button type="button" onclick="alert('Leaderboard coming soon!')" class="nav-item">
+        <a href="leaderboard.html" class="nav-item">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>
-            <span class="nav-label">Leaderboard</span><span class="nav-soon">Soon</span>
-        </button>
+            <span class="nav-label">Leaderboard</span>
+        </a>
         <div class="nav-spacer"></div>
         <div class="theme-switch" role="group" aria-label="Theme">
+            <button type="button" data-theme-set="studio" title="Studio theme"><span class="sw studio"></span><span class="sw-label">Studio</span></button>
+            <button type="button" data-theme-set="studio-night" title="Studio Night theme"><span class="sw studio-night"></span><span class="sw-label">Night</span></button>
             <button type="button" data-theme-set="bloom" title="Bloom theme"><span class="sw bloom"></span><span class="sw-label">Bloom</span></button>
             <button type="button" data-theme-set="matte" title="Matte theme"><span class="sw matte"></span><span class="sw-label">Matte</span></button>
 
@@ -73,17 +75,17 @@
                     <button type="button" onclick="applyPreset('code')" class="option-card" data-tilt="5">
                         <span class="icon-tile mb-3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg></span>
                         <div class="font-semibold text-[15px]">Code sprint</div>
-                        <div class="text-xs muted mt-1">30 min · College · Social block</div>
+                        <div class="text-xs muted mt-1">30 min · Balanced · Social block</div>
                     </button>
                     <button type="button" onclick="applyPreset('study')" class="option-card" data-tilt="5">
                         <span class="icon-tile mb-3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5C4.5 5 8 5 12 7c4-2 7.5-2 10-.5V19c-2.5-1.5-6-1.5-10 .5-4-2-7.5-2-10-.5z"/><path d="M12 7v12.5"/></svg></span>
                         <div class="font-semibold text-[15px]">Deep study</div>
-                        <div class="text-xs muted mt-1">60 min · College · Full block</div>
+                        <div class="text-xs muted mt-1">60 min · Balanced · Full block</div>
                     </button>
                     <button type="button" onclick="applyPreset('writing')" class="option-card" data-tilt="5">
                         <span class="icon-tile mb-3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></span>
                         <div class="font-semibold text-[15px]">Writing session</div>
-                        <div class="text-xs muted mt-1">25 min · College · Social block</div>
+                        <div class="text-xs muted mt-1">25 min · Balanced · Social block</div>
                     </button>
                 </div>
             </section>
@@ -100,19 +102,22 @@
                 <div class="grid grid-cols-3 gap-3">
                     <div id="mode-corporate" onclick="selectMode('Corporate', '1')" class="option-card has-tag">
                         <span class="tag tag-quiet">Level 1</span>
-                        <div class="font-semibold text-[15px] mt-3">Corporate</div>
+                        <div class="font-semibold text-[15px] mt-3">Gentle</div>
+                        <div class="text-xs faint mt-1">Recommended for work</div>
                         <div class="meter l1"><i></i><i></i><i></i></div>
                         <p class="text-xs muted leading-relaxed">Soft reminders; nothing is locked. Unlimited pauses. Every drift still shows in Insights.</p>
                     </div>
                     <div id="mode-college" onclick="selectMode('College', '2')" class="option-card has-tag is-selected">
                         <span class="tag tag-quiet">Level 2</span>
-                        <div class="font-semibold text-[15px] mt-3">College</div>
+                        <div class="font-semibold text-[15px] mt-3">Balanced</div>
+                        <div class="text-xs faint mt-1">Recommended for college</div>
                         <div class="meter l2"><i></i><i></i><i></i></div>
-                        <p class="text-xs muted leading-relaxed">Friction screen; type your intention to continue. 2 pauses per block.</p>
+                        <p class="text-xs muted leading-relaxed">Friction screen; type your intention to continue. 1 pause per 30 min (min 2).</p>
                     </div>
                     <div id="mode-school" onclick="selectMode('School', '3')" class="option-card has-tag">
                         <span class="tag tag-quiet">Level 3</span>
-                        <div class="font-semibold text-[15px] mt-3">School</div>
+                        <div class="font-semibold text-[15px] mt-3">Strict</div>
+                        <div class="text-xs faint mt-1">Recommended for school</div>
                         <div class="meter l3"><i></i><i></i><i></i></div>
                         <p class="text-xs muted leading-relaxed">Strict blocks, no pauses, no early stops. Exact intention for one 1-minute break per block.</p>
                     </div>
@@ -139,6 +144,12 @@
                 </div>
                 <input id="customAppInput" type="text" placeholder="Add your own, comma separated: netflix.com, Spotify"
                        class="input">
+
+                <div class="mt-5 pt-5 divider">
+                    <label for="allowInput" class="block text-sm font-semibold">Always allowed <span class="faint font-normal">· this session</span></label>
+                    <p class="text-xs muted mt-1 mb-3 max-w-[440px] leading-relaxed">Apps and sites that are never a drift, at any level, even if they are on your drift list. In a browser, words in the page title count too.</p>
+                    <input id="allowInput" type="text" placeholder="Notion, khanacademy.org, Stack Overflow" class="input">
+                </div>
 
                 <label class="flex items-start justify-between gap-4 mt-5 pt-5 divider cursor-pointer">
                     <span>
@@ -177,6 +188,14 @@
                     <img id="deskPreview" alt="Camera preview" class="rounded-2xl w-full max-w-[320px] bg-black/80" style="aspect-ratio: 4 / 3; object-fit: cover; border:1px solid var(--line-2)">
                     <p id="deskAwayText" class="text-xs faint mt-2">Away for 10 seconds: the timer pauses and the alarm rings until you're back.</p>
                 </div>
+
+                <label class="flex items-start justify-between gap-4 mt-5 pt-5 divider cursor-pointer">
+                    <span>
+                        <span class="block text-sm font-semibold">Lock app during session</span>
+                        <span class="block text-xs muted mt-1 max-w-[440px] leading-relaxed">Once a focus block starts, you can't quit or stop early until the timer ends. Force-quitting reopens DriftSync automatically.</span>
+                    </span>
+                    <span class="switch mt-0.5"><input id="sessionLockToggle" type="checkbox"><span class="slider"></span></span>
+                </label>
             </section>
 
             <section class="card p-6">
@@ -189,6 +208,8 @@
                 </div>
                 <div class="label">Theme</div>
                 <div class="theme-switch" role="group" aria-label="Theme" style="max-width:320px">
+                    <button type="button" data-theme-set="studio" title="Studio theme"><span class="sw studio"></span><span class="sw-label">Studio</span></button>
+                    <button type="button" data-theme-set="studio-night" title="Studio Night theme"><span class="sw studio-night"></span><span class="sw-label">Night</span></button>
                     <button type="button" data-theme-set="bloom" title="Bloom theme"><span class="sw bloom"></span><span class="sw-label">Bloom</span></button>
             <button type="button" data-theme-set="matte" title="Matte theme"><span class="sw matte"></span><span class="sw-label">Matte</span></button>
 
@@ -213,11 +234,17 @@
                 </div>
                 <div>
                     <div class="label">Focus length</div>
-                    <div id="durationSeg" class="seg grid-cols-4">
+                    <div id="durationSeg" class="seg grid-cols-5">
                         <button type="button" onclick="setDuration(25, this)" class="dur-btn">25m</button>
                         <button type="button" onclick="setDuration(30, this)" class="dur-btn is-selected">30m</button>
                         <button type="button" onclick="setDuration(45, this)" class="dur-btn">45m</button>
                         <button type="button" onclick="setDuration(60, this)" class="dur-btn">60m</button>
+                        <button type="button" id="customDurBtn" onclick="selectCustomDuration(this)" class="dur-btn">Custom</button>
+                    </div>
+                    <div id="customDurWrap" class="hidden mt-3 flex items-center gap-2">
+                        <input id="customDurInput" type="number" min="1" max="480" step="1" value="90"
+                               oninput="onCustomDurationInput()" class="input" style="width:110px;">
+                        <span class="text-xs muted">minutes (1–480)</span>
                     </div>
                 </div>
 
@@ -331,6 +358,8 @@
         async function testSoftReminder() {
             const style = document.getElementById('frictionStyleSelect').value;
             const out = document.getElementById('styleTestResult');
+            // Windows: if notifications are off, offer to switch them on right here (no trip to Settings)
+            if (style === 'banner') await dsPermissions.ensureNotifications(true);
             let res = null;
             try { res = await window.pywebview.api.test_soft_reminder(style); } catch (e) {}
             out.classList.remove('hidden');
@@ -346,7 +375,9 @@
                 out.textContent = "Did you hear it? If not, check your volume. This sound plays when you drift.";
             } else {
                 out.innerHTML = 'A notification should appear in the corner of your screen. Didn\'t see it? '
-                    + (res.isMac ? 'Allow notifications for <b>Script Editor</b>' : 'Turn on notifications')
+                    + (res.isMac ? 'Allow notifications for <b>Script Editor</b>'
+                       : res.isWindows ? 'Do not disturb / Focus may be on (click the clock, bottom right). Or allow <b>Windows PowerShell</b>'
+                       : 'Turn on notifications')
                     + (res.canOpenSettings ? ' in <a href="#" onclick="openNotifSettings(event)" class="text-sand underline">Notification settings</a>.' : '.');
             }
         }
@@ -359,6 +390,23 @@
         function setDuration(mins, btnElement) {
             selectedDuration = mins;
             document.querySelectorAll('.dur-btn').forEach(el => el.classList.toggle('is-selected', el === btnElement));
+            const wrap = document.getElementById('customDurWrap');
+            if (wrap) wrap.classList.toggle('hidden', !btnElement || btnElement.id !== 'customDurBtn');
+        }
+
+        function selectCustomDuration(btn) {
+            const input = document.getElementById('customDurInput');
+            const val = Math.max(1, Math.min(480, Math.round(parseFloat(input.value)) || 90));
+            input.value = String(val);
+            setDuration(val, btn);
+            input.focus();
+        }
+
+        function onCustomDurationInput() {
+            const input = document.getElementById('customDurInput');
+            const raw = parseFloat(input.value);
+            if (!Number.isFinite(raw) || raw < 1) return;
+            selectedDuration = Math.min(480, Math.round(raw));
         }
 
         function toggleBadge(btnElement) {
@@ -396,6 +444,13 @@
         }
 
         async function launchSession() {
+            const customBtn = document.getElementById('customDurBtn');
+            if (customBtn && customBtn.classList.contains('is-selected')) {
+                const input = document.getElementById('customDurInput');
+                const val = Math.max(1, Math.min(480, Math.round(parseFloat(input.value)) || 30));
+                input.value = String(val);
+                selectedDuration = val;
+            }
             if (!(await sessionWarnings())) return;
             const activeBadges = Array.from(document.querySelectorAll('.badge-active')).map(b => b.innerText.trim());
             // "netflix.com, hulu.com" becomes two entries instead of one that never matches
@@ -412,9 +467,11 @@
                 longBreak: parseFloat(document.getElementById('longBreakSelect').value),
                 smartYouTube: document.getElementById('smartYouTubeToggle').checked,
                 deskCheck: document.getElementById('deskCheckToggle').checked,
+                sessionLock: document.getElementById('sessionLockToggle').checked,
                 deskAwaySec: parseInt(document.getElementById('deskAwaySelect').value, 10),
                 frictionStyle: document.getElementById('frictionStyleSelect').value,
-                blocklist: activeBadges
+                blocklist: activeBadges,
+                allowlist: document.getElementById('allowInput').value.split(',').map(x => x.trim()).filter(Boolean)
             };
 
             stopDeskPreview();
@@ -443,6 +500,7 @@
             demoApplied = true;
             if (cfg && typeof cfg.smartYouTube === 'boolean') document.getElementById('smartYouTubeToggle').checked = cfg.smartYouTube;
             if (cfg && typeof cfg.deskCheck === 'boolean') document.getElementById('deskCheckToggle').checked = cfg.deskCheck;
+            if (cfg && typeof cfg.sessionLock === 'boolean') document.getElementById('sessionLockToggle').checked = cfg.sessionLock;
             if (cfg && cfg.deskAwaySec) {
                 const awayOpt = document.querySelector(`#deskAwaySelect option[value="${cfg.deskAwaySec}"]`);
                 if (awayOpt) document.getElementById('deskAwaySelect').value = String(cfg.deskAwaySec);
@@ -454,10 +512,20 @@
                 if (opt && !opt.disabled) document.getElementById('frictionStyleSelect').value = cfg.frictionStyle;
                 updateStyleTest();
             }
+            if (cfg && cfg.duration) {
+                const durBtn = Array.from(document.querySelectorAll('.dur-btn')).find(b => b.innerText.trim() === `${cfg.duration}m`);
+                if (durBtn) {
+                    setDuration(cfg.duration, durBtn);
+                } else {
+                    const customBtn = document.getElementById('customDurBtn');
+                    document.getElementById('customDurInput').value = String(cfg.duration);
+                    if (customBtn) setDuration(cfg.duration, customBtn);
+                }
+            }
             if (!cfg || !cfg.demoMode) return;
             document.getElementById('demoBadge').classList.remove('hidden');
             const seg = document.getElementById('durationSeg');
-            seg.classList.replace('grid-cols-4', 'grid-cols-5');
+            seg.classList.replace('grid-cols-5', 'grid-cols-6');
             seg.insertAdjacentHTML('afterbegin', `<button type="button" onclick="setDuration(1, this)" class="dur-btn" title="Demo">1m</button>`);
             document.getElementById('shortBreakSelect').insertAdjacentHTML('afterbegin', `<option value="0.5">30 seconds</option>`);
             document.getElementById('longBreakSelect').insertAdjacentHTML('afterbegin', `<option value="1">1 minute</option>`);
@@ -498,11 +566,8 @@
         async function askForCamera() {
             if (cameraAllowed) return true;
             const status = document.getElementById('deskTestStatus');
-            status.innerText = "Asking for camera access…";
-            let r = null;
-            try { r = await window.pywebview.api.request_camera_access(); } catch (e) {}
-            cameraAllowed = !!(r && r.ok);
-            status.innerText = cameraAllowed ? "Camera allowed ✓" : ((r && r.error) || "Camera not allowed.");
+            // macOS: the system's own prompt. Windows: an in-app message that explains and opens the one switch.
+            cameraAllowed = await dsPermissions.ensureCamera(t => { status.innerText = t; });
             return cameraAllowed;
         }
 
@@ -511,7 +576,13 @@
             box.disabled = true;
             const ok = await deskWarnings() && await askForCamera();
             box.disabled = false;
-            if (!ok) box.checked = false;
+            if (!ok) {
+                box.checked = false;
+                // Camera refused: suggest Level 1, which needs no camera
+                if (selectedStrictness !== "1" && await dsPermissions.offerLevel1("Without the camera the desk check can't run.")) {
+                    selectMode("Corporate", "1");
+                }
+            }
         }
 
         // Warnings before Desk check turns on: what it does (first time only) and battery (whenever unplugged)
@@ -519,12 +590,17 @@
             const api = window.pywebview.api;
             let seen = false;
             try { seen = !!(await api.get_pref("deskIntroSeen")); } catch (e) {}
+            const pinfo = await dsPermissions.info();
+            const loud = pinfo.os === "windows"
+                ? (pinfo.canRaiseVolume ? "a loud alarm rings and your PC is unmuted and turned up to 100% until you're back (then put back)."
+                                        : "a loud alarm rings until you're back (keep your PC's sound on).")
+                : "a loud alarm rings and your Mac's volume is turned up to 100% until you're back.";
             if (!seen) {
                 const yes = await askUser({
                     title: "Before you turn on Desk check",
                     points: [
                         "Privacy: your camera stays on during focus blocks and its light will be on. Nothing is recorded, saved or sent anywhere.",
-                        "Loud alarm: if you leave your desk for longer than your allowed time away (" + deskAwayLabel() + "), a loud alarm rings and your Mac's volume is turned up to 100% until you're back. Use headphones or warn people nearby.",
+                        "Loud alarm: if you leave your desk for longer than your allowed time away (" + deskAwayLabel() + "), " + loud + " Use headphones or warn people nearby.",
                     ],
                     ok: "Turn on", cancel: "Cancel",
                 });
@@ -595,10 +671,21 @@
                 if (s && s.active) window.location.replace('index.html');
             } catch (e) {}
         }
+
         window.addEventListener('pywebviewready', strictGuard);
         setTimeout(strictGuard, 300);
         window.addEventListener('pywebviewready', () => { initUserBadge(); applyDemoMode(); });
         setTimeout(() => { initUserBadge(); applyDemoMode(); }, 300);
+    </script>
+    <script>
+        // keep the allow-list set on the timer page (or earlier) when Setup is opened again
+        window.addEventListener('pywebviewready', async () => {
+            try {
+                const c = await window.pywebview.api.get_session_config();
+                const el = document.getElementById('allowInput');
+                if (c && c.allowlist && c.allowlist.length && el && !el.value) el.value = c.allowlist.join(', ');
+            } catch (e) {}
+        });
     </script>
 </body>
 </html>

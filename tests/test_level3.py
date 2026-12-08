@@ -47,6 +47,8 @@ class Level3Tests(unittest.TestCase):
             mock.patch.object(app.platform_bridge, "stop_alarm"),
             mock.patch.object(app.platform_bridge, "inform", return_value=True),
             mock.patch.object(app.platform_bridge, "confirm", return_value=True),
+            mock.patch.object(app.platform_bridge, "install_session_lock_watchdog", return_value=True),
+            mock.patch.object(app.platform_bridge, "remove_session_lock_watchdog", return_value=True),
             mock.patch.object(app, "show_alarm_overlay"),
         ]
         for p in patches:
@@ -70,6 +72,9 @@ class Level3Tests(unittest.TestCase):
         app.live_session = None
         app.strict_block.clear()
         app.strict_block["active"] = False
+        app.last_progress_at = 0.0
+        app.strict_logged_start_ms = None
+        app.smart_state["overrides"].clear()
         app.desk.update(state="off", hold=False, warned=False, logged=False)
         app.desk.pop("end_requested", None)
         app.active_session_config.update({"sessionType": "FOCUS", "frictionStyle": "fullscreen"})
@@ -272,6 +277,42 @@ class Level3Tests(unittest.TestCase):
         self.assertIsNone(app.restore_strict_block())
         self.assertFalse(app.timer_is_running)
         self.assertIsNone(app.restore_strict_block(), "no file: nothing to do")
+
+
+    # --- added after end-to-end runs ---
+    def test_watchdog_ends_a_block_nobody_is_watching(self):
+        self.start()
+        self.relaunch()
+        self.clock.now += 40 * 60          # nobody signed in, the block's time ran out
+        self.assertTrue(app.strict_watchdog())
+        self.assertFalse(app.timer_is_running, "blocking stops")
+        self.assertEqual(self.rows("SELECT outcome, level FROM periods"), [("Completed", "School")])
+        started = self.api.get_strict_block()   # no block any more
+        self.assertFalse(started["active"])
+        self.api.log_session("FOCUS", 1800, 1800, app.strict_logged_start_ms)   # the page shows up late
+        self.assertEqual(len(self.rows("SELECT * FROM periods")), 1, "not logged twice")
+
+    def test_watchdog_leaves_it_to_an_open_timer_page(self):
+        self.start()
+        self.clock.now += 30 * 60 - 20
+        self.api.note_progress("FOCUS", 1800, 1780, 1)
+        self.clock.now += 30
+        self.assertFalse(app.strict_watchdog())
+        self.assertTrue(app.timer_is_running, "the page finishes the block itself")
+
+    def test_study_override_off_at_level3(self):
+        self.start()
+        app.last_video_insight = {"drift_id": 1, "title": "Funny cats", "kind": "video"}
+        self.assertFalse(self.api.mark_video_as_study()["success"])
+        self.assertNotIn("Funny cats", app.smart_state["overrides"])
+
+    def test_page_retry_after_python_refused_early_finish(self):
+        self.start()
+        self.clock.now += 30 * 60 - 20     # the page thinks it's done 20 s early
+        self.assertFalse(self.api.set_timer_state(False, "FOCUS"))
+        self.clock.now += 20
+        self.assertTrue(self.api.set_timer_state(False, "FOCUS"))
+        self.assertFalse(app.timer_is_running)
 
     # --- the popup ---
     def test_popup_red_x_means_back_to_focus(self):
