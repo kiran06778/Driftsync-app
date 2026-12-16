@@ -196,6 +196,71 @@ load_env_file(BASE_DIR / '.env')
 # Windows hides file extensions, so a file saved from Notepad as ".env" is often really ".env.txt"
 load_env_file(BASE_DIR / '.env.txt')
 
+
+def _parse_groq_key_input(raw):
+    """Normalizes a pasted Groq API key (handles quotes, 'GROQ_API_KEY=...', or accidental 'gsk_gsk_')."""
+    val = str(raw or "").strip()
+    if val.startswith("export "):
+        val = val[7:].strip()
+    if val.upper().startswith("GROQ_API_KEY="):
+        val = val.split("=", 1)[1].strip()
+    val = val.strip().strip('"').strip("'")
+    while val.startswith("gsk_gsk_"):
+        val = val[4:]
+    return val
+
+
+def _mask_api_key(key):
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 10:
+        return "••••"
+    return f"{key[:4]}••••{key[-4:]}"
+
+
+def _update_env_file(path, name, value):
+    """Updates or appends KEY=value in one .env file while preserving comments and other keys."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    except (FileNotFoundError, OSError):
+        lines = []
+    out = []
+    replaced = False
+    prefix = f"{name}="
+    export_prefix = f"export {name}="
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(prefix) or stripped.startswith(export_prefix):
+            if value and not replaced:
+                out.append(f"{name}={value}")
+                replaced = True
+            elif not value and not replaced:
+                out.append(f"{name}=")
+                replaced = True
+            continue
+        out.append(line)
+    if value and not replaced:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"{name}={value}")
+    Path(path).write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+
+
+def _save_env_var(name, value, env_path=None):
+    """Persists KEY=value to .env (and updates os.environ immediately for the running process)."""
+    target = Path(env_path) if env_path else (BASE_DIR / ".env")
+    value = str(value or "").strip()
+    _update_env_file(target, name, value)
+    if env_path is None:
+        txt_path = BASE_DIR / ".env.txt"
+        if txt_path.exists():
+            _update_env_file(txt_path, name, "")
+    if value:
+        os.environ[name] = value
+    else:
+        os.environ.pop(name, None)
+
 # Keys live in .env (GROQ_API_KEY, optional GEMINI_API_KEY), never in this file.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -1252,6 +1317,38 @@ def groq_chat(api_key, messages, json_mode=True, opener=None, model=None, max_to
     return data["choices"][0]["message"]["content"] or ""
 
 
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+
+
+def test_groq_connection(api_key, opener=None):
+    """Validates a Groq API key against /openai/v1/models without consuming completion tokens."""
+    key = _parse_groq_key_input(api_key)
+    if not key:
+        return {"ok": False, "message": "Enter or save a Groq API key first."}
+    req = urllib.request.Request(GROQ_MODELS_URL, headers={
+        "Authorization": f"Bearer {key}",
+        "User-Agent": "DriftSync/1.0",
+    })
+    open_fn = opener or (lambda r: urllib.request.urlopen(r, timeout=15, context=_ssl_context()))
+    try:
+        with open_fn(req) as resp:
+            json.loads(resp.read().decode())
+        return {"ok": True, "message": "Connected to Groq. AI Focus Coach, AI Timetable, and Smart YouTube are ready."}
+    except urllib.error.HTTPError as e:
+        code = e.code
+        try:
+            e.close()
+        except Exception:
+            pass
+        if code in (401, 403):
+            return {"ok": False, "message": "Groq rejected this API key. Check it at console.groq.com/keys."}
+        if code == 429:
+            return {"ok": True, "message": "Key accepted by Groq (rate limited right now — try again in a moment)."}
+        return {"ok": False, "message": f"Groq returned HTTP {code}."}
+    except Exception as e:
+        return {"ok": False, "message": f"Could not reach Groq: {e}"}
+
+
 def _json_for_script(data):
     """json.dumps that is safe to paste inside a <script> tag."""
     return json.dumps(data).replace("</", "<\\/")
@@ -1678,6 +1775,48 @@ class Api:
             print(f"Error saving prefs: {e}", flush=True)
         return True
 
+    def get_groq_key_status(self):
+        """Returns whether GROQ_API_KEY is configured without exposing the raw secret."""
+        key = (os.environ.get("GROQ_API_KEY") or "").strip()
+        return {
+            "configured": bool(key),
+            "masked": _mask_api_key(key),
+            "coachModel": COACH_MODEL,
+        }
+
+    def set_groq_key(self, api_key):
+        """Saves or clears GROQ_API_KEY in .env and updates os.environ immediately."""
+        val = _parse_groq_key_input(api_key)
+        if "\n" in val or "\r" in val:
+            return {"success": False, "message": "Invalid API key: must be a single line."}
+        try:
+            _save_env_var("GROQ_API_KEY", val)
+        except Exception as e:
+            return {"success": False, "message": f"Could not save .env file: {e}"}
+        if val:
+            print("🔑 [AI] Groq API key saved to .env.", flush=True)
+        else:
+            print("🔑 [AI] Groq API key cleared.", flush=True)
+        warning = None
+        if val and not val.startswith("gsk_"):
+            warning = "Saved, though Groq keys usually start with gsk_. Click Test to verify."
+        return {
+            "success": True,
+            "configured": bool(val),
+            "masked": _mask_api_key(val),
+            "warning": warning,
+        }
+
+    def test_groq_key(self, api_key=None):
+        """Tests the provided Groq key, or the currently saved key if omitted."""
+        raw = api_key if (api_key is not None and str(api_key).strip()) else os.environ.get("GROQ_API_KEY", "")
+        return test_groq_connection(raw)
+
+    def open_groq_console(self):
+        """Opens the Groq API keys console in the user's default browser."""
+        webbrowser.open("https://console.groq.com/keys")
+        return True
+
     def clear_progress(self):
         """The timer page calls this when no block is in progress (reset under a minute, new block loaded)."""
         global live_session
@@ -2019,7 +2158,7 @@ class Api:
                 return {"success": True, **reply}
 
         time.sleep(0.3)
-        msg = groq_problem if groq_key else "Offline mode active. Add GROQ_API_KEY to the .env file to chat with the coach."
+        msg = groq_problem if groq_key else "Offline mode active. Add your Groq API key in Setup or .env to chat with the coach."
         return {"success": True, "reply": msg, "issue": None, "goal": None, "minutes": None}
 
     def _chat_with_gemini(self, user_message, history, current_time, current_goal):
