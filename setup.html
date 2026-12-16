@@ -210,6 +210,36 @@
                     <button type="button" data-transition-set="rise" title="Rises up out of a soft blur">Rise</button>
                 </div>
             </section>
+
+            <section class="card p-6">
+                <div class="card-head mb-4">
+                    <div class="flex items-center gap-3">
+                        <span class="icon-tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></span>
+                        <div>
+                            <div class="card-title">AI features</div>
+                            <div class="text-xs faint">Groq API key for AI Coach, AI Timetable &amp; Smart YouTube</div>
+                        </div>
+                    </div>
+                    <span id="groqStatusTag" class="tag tag-sand">Offline mode</span>
+                </div>
+                <label class="label" for="groqKeyInput">Groq API key</label>
+                <div class="flex gap-2 items-center">
+                    <input id="groqKeyInput" type="password" placeholder="gsk_..." autocomplete="off"
+                           onkeydown="if(event.key === 'Enter'){ event.preventDefault(); saveGroqKey(); }" class="input flex-1">
+                    <button type="button" id="groqToggleBtn" onclick="toggleGroqKeyVisibility()" class="btn btn-ghost btn-sm" title="Show or hide key">Show</button>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mt-3">
+                    <button type="button" id="groqSaveBtn" onclick="saveGroqKey()" class="btn btn-primary btn-sm">Save key</button>
+                    <button type="button" id="groqTestBtn" onclick="testGroqKey()" class="btn btn-secondary btn-sm">Test connection</button>
+                    <button type="button" id="groqClearBtn" onclick="clearGroqKey()" class="btn btn-ghost btn-sm hidden">Remove key</button>
+                </div>
+                <p id="groqKeyHint" class="text-xs faint mt-3 leading-relaxed">
+                    Saved locally in <code>.env</code>. Get a key from
+                    <a href="#" onclick="openGroqConsole(event)" class="text-sand underline">console.groq.com/keys</a>.
+                    Without a key, built-in offline versions are used.
+                </p>
+                <p id="groqKeyResult" class="text-xs mt-2 hidden"></p>
+            </section>
         </div>
 
         <aside class="lg:sticky lg:top-6 self-start w-full">
@@ -607,6 +637,109 @@
                 : "No face found. Sit where you normally work, facing the screen.";
         }
 
+        // Groq API key management (stored locally in .env)
+        function showGroqResult(msg, tone) {
+            const el = document.getElementById('groqKeyResult');
+            el.classList.remove('hidden');
+            el.className = 'text-xs mt-2 ' + (tone === 'ok' ? 'text-teal' : tone === 'err' ? 'text-coral' : 'text-sand');
+            el.textContent = msg;
+        }
+
+        function applyGroqStatus(status) {
+            const tag = document.getElementById('groqStatusTag');
+            const clearBtn = document.getElementById('groqClearBtn');
+            const input = document.getElementById('groqKeyInput');
+            if (status && status.configured) {
+                tag.className = 'tag';
+                tag.textContent = status.masked ? `Connected (${status.masked})` : 'Connected';
+                clearBtn.classList.remove('hidden');
+                if (!input.value) input.placeholder = status.masked || 'Saved in .env (enter new key to replace)';
+            } else {
+                tag.className = 'tag tag-sand';
+                tag.textContent = 'Offline mode';
+                clearBtn.classList.add('hidden');
+                input.placeholder = 'gsk_...';
+            }
+        }
+
+        async function loadGroqKeyStatus() {
+            try {
+                const status = await window.pywebview.api.get_groq_key_status();
+                applyGroqStatus(status);
+            } catch (e) {}
+        }
+
+        function toggleGroqKeyVisibility() {
+            const input = document.getElementById('groqKeyInput');
+            const btn = document.getElementById('groqToggleBtn');
+            const show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            btn.textContent = show ? 'Hide' : 'Show';
+        }
+
+        async function saveGroqKey() {
+            const input = document.getElementById('groqKeyInput');
+            const val = input.value.trim();
+            if (!val) {
+                showGroqResult('Paste your Groq API key first, or click Remove key to clear it.', 'warn');
+                return;
+            }
+            const btn = document.getElementById('groqSaveBtn');
+            btn.disabled = true;
+            try {
+                const res = await window.pywebview.api.set_groq_key(val);
+                if (res && res.success) {
+                    input.value = '';
+                    input.type = 'password';
+                    document.getElementById('groqToggleBtn').textContent = 'Show';
+                    applyGroqStatus(res);
+                    if (res.warning) {
+                        showGroqResult(res.warning, 'warn');
+                    } else {
+                        showGroqResult('Groq API key saved to .env. AI Coach & AI Timetable are now active.', 'ok');
+                    }
+                } else {
+                    showGroqResult((res && res.message) || 'Could not save key.', 'err');
+                }
+            } catch (e) {
+                showGroqResult('Could not save key: ' + e, 'err');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function testGroqKey() {
+            const input = document.getElementById('groqKeyInput');
+            const btn = document.getElementById('groqTestBtn');
+            btn.disabled = true;
+            btn.textContent = 'Testing…';
+            try {
+                const res = await window.pywebview.api.test_groq_key(input.value.trim() || null);
+                showGroqResult((res && res.message) || 'No response.', res && res.ok ? 'ok' : 'err');
+            } catch (e) {
+                showGroqResult('Connection test failed: ' + e, 'err');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Test connection';
+            }
+        }
+
+        async function clearGroqKey() {
+            try {
+                const res = await window.pywebview.api.set_groq_key('');
+                document.getElementById('groqKeyInput').value = '';
+                applyGroqStatus(res);
+                showGroqResult('Groq API key removed. Offline mode is active.', 'warn');
+            } catch (e) {
+                showGroqResult('Could not remove key: ' + e, 'err');
+            }
+        }
+
+        async function openGroqConsole(e) {
+            e.preventDefault();
+            try { await window.pywebview.api.open_groq_console(); } catch (err) {}
+        }
+
         // Level 3: while a focus block is locked, this page can't be used. Back to the timer.
         async function strictGuard() {
             try {
@@ -617,8 +750,8 @@
 
         window.addEventListener('pywebviewready', strictGuard);
         setTimeout(strictGuard, 300);
-        window.addEventListener('pywebviewready', () => { initUserBadge(); applyDemoMode(); });
-        setTimeout(() => { initUserBadge(); applyDemoMode(); }, 300);
+        window.addEventListener('pywebviewready', () => { initUserBadge(); applyDemoMode(); loadGroqKeyStatus(); });
+        setTimeout(() => { initUserBadge(); applyDemoMode(); loadGroqKeyStatus(); }, 300);
     </script>
 </body>
 </html>
