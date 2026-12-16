@@ -114,9 +114,37 @@ except Exception:
 
 # --- Optional extras ---
 here = os.path.dirname(os.path.abspath(__file__))
-if not (os.path.exists(os.path.join(here, ".env")) or os.path.exists(os.path.join(here, ".env.txt"))):
-    warnings.append("No .env file: the AI coach and AI timetable use their offline versions. "
-                    "Add GROQ_API_KEY=... to a .env file to turn on the AI.")
+
+
+def _has_groq_key():
+    if os.environ.get("GROQ_API_KEY", "").strip():
+        return True
+    for fname in (".env", ".env.txt"):
+        fpath = os.path.join(here, fname)
+        if not os.path.exists(fpath):
+            continue
+        try:
+            with open(fpath, encoding="utf-8-sig") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    k = k.strip()
+                    if k.startswith("export "):
+                        k = k[7:].strip()
+                    if k == "GROQ_API_KEY" and v.strip().strip('"').strip("'"):
+                        return True
+        except OSError:
+            pass
+    return False
+
+
+if _has_groq_key():
+    oks.append("Groq API key configured")
+else:
+    warnings.append("No GROQ_API_KEY configured: the AI coach and AI timetable use their offline versions. "
+                    "Add GROQ_API_KEY=... in .env or Setup -> AI features.")
 
 # --- Report ---
 if not QUIET:
